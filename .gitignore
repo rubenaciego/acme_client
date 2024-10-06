@@ -1,2 +1,3 @@
 .DS_Store
 .venv
+acme_client/__pycache__/
