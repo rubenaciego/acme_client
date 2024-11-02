@@ -6,9 +6,12 @@ from acme_client.dns01_handler import DNS01Handler
 from acme_client.http01_handler import HTTP01Handler
 from acme_client.https_handler import HTTPSHandler
 from acme_client.shutdown_http_handler import ShutdownHTTPHandler
+from acme_client.acme_client import ACMEClient
 
 import argparse
 import ipaddress
+
+ACME_SERVER_CERT = 'project/pebble.minica.pem'
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog='acme_client',
@@ -32,11 +35,11 @@ if __name__ == "__main__":
         default=False, required=False)
     
     args = parser.parse_args()
-    print(args)
 
-    dns01_server = DNSServer(DNS01Handler(), port=10053, address="0.0.0.0")
-    https_server = HTTPServer(("0.0.0.0", 5001), HTTP01Handler)
-    http01_server = HTTPServer(("0.0.0.0", 5002), HTTPSHandler)
+    dns01_handler = DNS01Handler(args.domain, args.record)
+    dns01_server = DNSServer(dns01_handler, port=10053, address="0.0.0.0")
+    https_server = HTTPServer(("0.0.0.0", 5001), HTTPSHandler)
+    http01_server = HTTPServer(("0.0.0.0", 5002), HTTP01Handler)
     shutdown_http_server = HTTPServer(("0.0.0.0", 5003), ShutdownHTTPHandler)
 
     dns01_thread = Thread(target = dns01_server.server.serve_forever)
@@ -52,3 +55,39 @@ if __name__ == "__main__":
     http01_thread.start()
     https_thread.start()
     shutdown_http_thread.start()
+
+    acme_client = ACMEClient(args.domain, args.dir, ACME_SERVER_CERT)
+    acme_client.get_directory()
+    acme_client.get_nonce()
+    acme_client.new_account()
+    acme_client.new_order()
+
+    for auth in acme_client.authorizations:
+        challenges = acme_client.get_challenge(auth)
+
+        for challenge in challenges:
+            challenge_type = challenge['type']
+            if challenge_type in ('http-01', 'dns-01'):
+                # perform the first compatible challenge we find
+                challenge_url = challenge['url']
+                token = challenge['token']
+                key_auth = acme_client.key_auth(token).decode()
+
+                match challenge_type:
+                    case 'http-01':
+                        HTTP01Handler.setup_challenge(token, key_auth)
+                    case 'dns-01':
+                        dns01_handler.setup_challenge(token, key_auth)
+
+                retry = True
+                while retry:
+                    res = acme_client.challenge_ready(challenge_url)
+                    retry = res.json()['status'] == 'pending'
+                    print()
+                    print(challenge)
+                    print(res.json())
+
+    if args.revoke:
+        acme_client.revoke()
+
+    shutdown_http_thread.join()
