@@ -6,6 +6,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.backends import default_backend
 from cryptography.x509 import NameOID
 from cryptography import x509
 
@@ -106,10 +107,10 @@ class ACMEClient:
         return key_auth
 
 
-    def get_challenge(self, auth_url):
+    def get_challenges(self, auth_url):
         reply = self.post_as_get(auth_url)
         reply_json = reply.json()
-        return reply_json['challenges']
+        return reply_json['challenges'], reply_json['identifier']['value']
     
 
     def challenge_ready(self, url):
@@ -122,8 +123,7 @@ class ACMEClient:
 
     def verify_challenge(self, auth_url):
         reply = self.post_as_get(auth_url)
-        reply_json = reply.json()
-        return reply_json['status']
+        return reply
     
 
     def finalize(self):
@@ -143,4 +143,10 @@ class ACMEClient:
 
 
     def revoke(self):
-        pass
+        cert = x509.load_pem_x509_certificate(self.certificate.encode(), default_backend())
+        cert_encoded = base64.urlsafe_b64encode(cert.public_bytes(serialization.Encoding.DER)).rstrip(b'=').decode()
+        msg_json = jose.create_jws({'certificate': cert_encoded}, self.nonce, self.dir['revokeCert'], self.key, 'ES256', self.account_url)
+        headers = {'Content-Type': 'application/jose+json'}
+        reply = requests.post(self.dir['revokeCert'], json=msg_json, headers=headers, verify=self.server_cert)
+        self.__update_nonce(reply)
+        return reply

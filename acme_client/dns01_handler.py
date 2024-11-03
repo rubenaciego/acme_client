@@ -28,10 +28,9 @@ class DNS01Handler:
         return reply
 
 
-    def setup_challenge(self, token, key_auth, challenge_cond):
-        for d in self.domains:
-            rec = "_acme-challenge." + d + " 60 TXT " + key_auth.decode()
-            self.challenge_records.append(rec)
+    def setup_challenge(self, domain, key_auth, challenge_cond):
+        rec = "_acme-challenge." + domain + " 60 TXT " + key_auth.decode()
+        self.challenge_records.append(rec)
         self.challenge_cond = challenge_cond
 
 

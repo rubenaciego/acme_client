@@ -8,8 +8,11 @@ from acme_client.https_handler import HTTPSHandler
 from acme_client.shutdown_http_handler import ShutdownHTTPHandler
 from acme_client.acme_client import ACMEClient
 
+from Crypto.Hash import SHA256
+
 import argparse
 import ipaddress
+import base64
 import time
 import ssl
 
@@ -67,7 +70,7 @@ if __name__ == "__main__":
 
     for auth in acme_client.authorizations:
         # perform challenge for every authorization
-        challenges = acme_client.get_challenge(auth)
+        challenges, domain = acme_client.get_challenges(auth)
         challenges = [c for c in challenges if c['type'] == args.challenge_type]
         assert len(challenges) == 1
         challenge = challenges[0]
@@ -82,32 +85,59 @@ if __name__ == "__main__":
             case 'http-01':
                 HTTP01Handler.setup_challenge(token, key_auth, challenge_cond)
             case 'dns-01':
-                dns01_handler.setup_challenge(token, key_auth, challenge_cond)
+                record = base64.urlsafe_b64encode(SHA256.new(key_auth).digest()).rstrip(b'=')
+                dns01_handler.setup_challenge(domain, record, challenge_cond)
 
         acme_client.challenge_ready(challenge_url)
 
         # poll authentication status
         with challenge_cond:
             challenge_cond.wait()
-            status = acme_client.verify_challenge(auth)
-        
+            reply = acme_client.verify_challenge(auth)
+            status = reply.json()['status']
+    
         while not status in ('valid', 'invalid'):
             time.sleep(1)
-            status = acme_client.verify_challenge(auth)
+            reply = acme_client.verify_challenge(auth)
+            status = reply.json()['status']
+
+        if status == 'invalid':
+            print(reply.text)
+            exit(1)
+
+        match args.challenge_type:
+            case 'http-01':
+                HTTP01Handler.clean_challenge()
+            case 'dns-01':
+                dns01_handler.clean_challenge()
     
     # wait for order to be ready
-    while not acme_client.post_as_get(acme_client.order_url).json()['status'] in ('ready', 'invalid'):
+    reply = acme_client.post_as_get(acme_client.order_url)
+    status = reply.json()['status']
+    while not status in ('ready', 'invalid'):
         time.sleep(1)
+        reply = acme_client.post_as_get(acme_client.order_url)
+        status = reply.json()['status']
+
+    if status == 'invalid':
+        print(reply.text)
+        exit(1)
     
     acme_client.finalize()
 
     # wait for certificate to be ready
-    reply = acme_client.post_as_get(acme_client.order_url).json()
-    while not reply['status'] in ('valid', 'invalid'):
+    reply = acme_client.post_as_get(acme_client.order_url)
+    status = reply.json()['status']
+    while not status in ('valid', 'invalid'):
         time.sleep(1)
-        reply = acme_client.post_as_get(acme_client.order_url).json()
+        reply = acme_client.post_as_get(acme_client.order_url)
+        status = reply.json()['status']
+
+    if status == 'invalid':
+        print(reply.text)
+        exit(1)
     
-    acme_client.certificate_url = reply['certificate']
+    acme_client.certificate_url = reply.json()['certificate']
     acme_client.get_certificate()
 
     with open('certificate.pem', 'w+') as f:
