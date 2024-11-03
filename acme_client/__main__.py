@@ -1,5 +1,5 @@
 from http.server import HTTPServer
-from threading import Thread
+from threading import Thread, Condition
 from dnslib.server import DNSServer
 
 from acme_client.dns01_handler import DNS01Handler
@@ -10,6 +10,8 @@ from acme_client.acme_client import ACMEClient
 
 import argparse
 import ipaddress
+import time
+import ssl
 
 ACME_SERVER_CERT = 'project/pebble.minica.pem'
 
@@ -35,6 +37,7 @@ if __name__ == "__main__":
         default=False, required=False)
     
     args = parser.parse_args()
+    args.challenge_type = args.challenge_type.replace('01', '-01')
 
     dns01_handler = DNS01Handler(args.domain, args.record)
     dns01_server = DNSServer(dns01_handler, port=10053, address="0.0.0.0")
@@ -63,29 +66,59 @@ if __name__ == "__main__":
     acme_client.new_order()
 
     for auth in acme_client.authorizations:
+        # perform challenge for every authorization
         challenges = acme_client.get_challenge(auth)
+        challenges = [c for c in challenges if c['type'] == args.challenge_type]
+        assert len(challenges) == 1
+        challenge = challenges[0]
+        
+        challenge_url = challenge['url']
+        token = challenge['token']
+        key_auth = acme_client.key_auth(token)
 
-        for challenge in challenges:
-            challenge_type = challenge['type']
-            if challenge_type in ('http-01', 'dns-01'):
-                # perform the first compatible challenge we find
-                challenge_url = challenge['url']
-                token = challenge['token']
-                key_auth = acme_client.key_auth(token).decode()
+        challenge_cond = Condition()
 
-                match challenge_type:
-                    case 'http-01':
-                        HTTP01Handler.setup_challenge(token, key_auth)
-                    case 'dns-01':
-                        dns01_handler.setup_challenge(token, key_auth)
+        match args.challenge_type:
+            case 'http-01':
+                HTTP01Handler.setup_challenge(token, key_auth, challenge_cond)
+            case 'dns-01':
+                dns01_handler.setup_challenge(token, key_auth, challenge_cond)
 
-                retry = True
-                while retry:
-                    res = acme_client.challenge_ready(challenge_url)
-                    retry = res.json()['status'] == 'pending'
-                    print()
-                    print(challenge)
-                    print(res.json())
+        acme_client.challenge_ready(challenge_url)
+
+        # poll authentication status
+        with challenge_cond:
+            challenge_cond.wait()
+            status = acme_client.verify_challenge(auth)
+        
+        while not status in ('valid', 'invalid'):
+            time.sleep(1)
+            status = acme_client.verify_challenge(auth)
+    
+    # wait for order to be ready
+    while not acme_client.post_as_get(acme_client.order_url).json()['status'] in ('ready', 'invalid'):
+        time.sleep(1)
+    
+    acme_client.finalize()
+
+    # wait for certificate to be ready
+    reply = acme_client.post_as_get(acme_client.order_url).json()
+    while not reply['status'] in ('valid', 'invalid'):
+        time.sleep(1)
+        reply = acme_client.post_as_get(acme_client.order_url).json()
+    
+    acme_client.certificate_url = reply['certificate']
+    acme_client.get_certificate()
+
+    with open('certificate.pem', 'w+') as f:
+        f.write(acme_client.certificate)
+    with open('certkey.pem', 'wb+') as f:
+        f.write(acme_client.certificate_key_str)
+
+    sslctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sslctx.check_hostname = False
+    sslctx.load_cert_chain(certfile='certificate.pem', keyfile="certkey.pem")
+    https_server.socket = sslctx.wrap_socket(https_server.socket, server_side=True)
 
     if args.revoke:
         acme_client.revoke()

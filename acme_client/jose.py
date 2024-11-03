@@ -17,10 +17,10 @@ def create_jws(payload_json, nonce, url, key, alg, kid=None):
         protected_json['jwk'] = jwk
 
     protected_encoded = base64.urlsafe_b64encode(json.dumps(protected_json).encode()).rstrip(b'=')
-    if payload_json:
-        payload_encoded = base64.urlsafe_b64encode(json.dumps(payload_json).encode()).rstrip(b'=')
-    else:
+    if payload_json == None:
         payload_encoded = b''
+    else:
+        payload_encoded = base64.urlsafe_b64encode(json.dumps(payload_json).encode()).rstrip(b'=')
 
     msg = protected_encoded + b'.' + payload_encoded
 
@@ -37,4 +37,4 @@ def thumbprint(key):
 
     jwk = {'kty': 'EC', 'crv': 'P-256', 'x': point_x, 'y': point_y}
     
-    return SHA256.new(json.dumps(jwk).encode()).digest()
+    return SHA256.new(json.dumps(jwk, separators=(',', ':'), sort_keys=True).encode()).digest()
