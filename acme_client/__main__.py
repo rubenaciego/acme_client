@@ -41,12 +41,13 @@ if __name__ == "__main__":
     
     args = parser.parse_args()
     args.challenge_type = args.challenge_type.replace('01', '-01')
+    address = str(args.record)
 
     dns01_handler = DNS01Handler(args.domain, args.record)
-    dns01_server = DNSServer(dns01_handler, port=10053, address="0.0.0.0")
-    https_server = HTTPServer(("0.0.0.0", 5001), HTTPSHandler)
-    http01_server = HTTPServer(("0.0.0.0", 5002), HTTP01Handler)
-    shutdown_http_server = HTTPServer(("0.0.0.0", 5003), ShutdownHTTPHandler)
+    dns01_server = DNSServer(dns01_handler, port=10053, address=address)
+    https_server = HTTPServer((address, 5001), HTTPSHandler)
+    http01_server = HTTPServer((address, 5002), HTTP01Handler)
+    shutdown_http_server = HTTPServer((address, 5003), ShutdownHTTPHandler)
 
     dns01_thread = Thread(target = dns01_server.server.serve_forever)
     http01_thread = Thread(target = http01_server.serve_forever)
@@ -154,3 +155,6 @@ if __name__ == "__main__":
         acme_client.revoke()
 
     shutdown_http_thread.join()
+    dns01_server.stop()
+    http01_server.shutdown()
+    https_server.shutdown()
